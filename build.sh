@@ -75,6 +75,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppleEventsUsageDescription</key><string>PRBar checks your open browser tabs so that clicking a pull request switches to the tab you already have open, instead of opening a duplicate.</string>
 </dict>
 </plist>
 PLIST

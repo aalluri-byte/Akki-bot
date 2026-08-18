@@ -5,6 +5,7 @@
 import SwiftUI
 import AppKit
 import Combine
+import ServiceManagement
 
 // MARK: - Configuration
 
@@ -68,6 +69,110 @@ func shell(_ path: String, _ args: [String]) -> String? {
     guard process.terminationStatus == 0 else { return nil }
     return String(data: data, encoding: .utf8)?
         .trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+// MARK: - Browser tabs
+
+/// Clicking a pull request should land you on the tab you already have open for
+/// it rather than piling up duplicates. Browsers only expose their tabs over
+/// AppleScript, so each running browser gets asked whether it has a match.
+enum BrowserTabs {
+    private enum Dialect { case chromium, safari }
+
+    /// Only browsers that are *already running* are consulted, so nothing gets
+    /// launched merely to be searched. Firefox exposes no AppleScript tab API,
+    /// so links open there in a new tab as before.
+    private static let browsers: [String: Dialect] = [
+        "com.google.Chrome": .chromium,
+        "com.google.Chrome.canary": .chromium,
+        "com.brave.Browser": .chromium,
+        "com.microsoft.edgemac": .chromium,
+        "company.thebrowser.Browser": .chromium,
+        "com.vivaldi.Vivaldi": .chromium,
+        "org.chromium.Chromium": .chromium,
+        "com.operasoftware.Opera": .chromium,
+        "com.apple.Safari": .safari,
+    ]
+
+    /// Focuses an existing tab showing `urlString`, or opens a new one.
+    static func open(_ urlString: String) {
+        guard let url = URL(string: urlString) else { return }
+        Task.detached {
+            if focusExistingTab(urlString) { return }
+            await MainActor.run { _ = NSWorkspace.shared.open(url) }
+        }
+    }
+
+    private static func focusExistingTab(_ urlString: String) -> Bool {
+        // The URL goes to osascript as an argument rather than spliced into the
+        // script, but bail on anything that could still confuse the parser.
+        guard !urlString.contains("\""), !urlString.contains("\\") else { return false }
+
+        for app in NSWorkspace.shared.runningApplications {
+            guard let bundleID = app.bundleIdentifier,
+                  let dialect = browsers[bundleID] else { continue }
+            let source = script(dialect, bundleID: bundleID)
+            if shell("/usr/bin/osascript", ["-e", source, urlString]) == "found" { return true }
+        }
+        return false
+    }
+
+    /// Matching the URL plus any sub-page or anchor means a tab parked on the
+    /// Files view still counts — while the `/` guard stops `/pull/12` from
+    /// matching `/pull/123`.
+    private static func script(_ dialect: Dialect, bundleID: String) -> String {
+        let matches = """
+        set u to (URL of t as string)
+                        if u is target or u starts with (target & "/") or u starts with (target & "#") or u starts with (target & "?") then
+        """
+
+        switch dialect {
+        case .chromium:
+            return """
+            on run argv
+                set target to item 1 of argv
+                tell application id "\(bundleID)"
+                    repeat with w in windows
+                        set i to 1
+                        repeat with t in tabs of w
+                            try
+                                \(matches)
+                                    set active tab index of w to i
+                                    set index of w to 1
+                                    activate
+                                    return "found"
+                                end if
+                            end try
+                            set i to i + 1
+                        end repeat
+                    end repeat
+                end tell
+                return "none"
+            end run
+            """
+        case .safari:
+            return """
+            on run argv
+                set target to item 1 of argv
+                tell application id "\(bundleID)"
+                    repeat with w in windows
+                        try
+                            repeat with t in tabs of w
+                                \(matches)
+                                    set current tab of w to t
+                                    set index of w to 1
+                                    activate
+                                    return "found"
+                                end if
+                            end repeat
+                        end try
+                    end repeat
+                end tell
+                return "none"
+            end run
+            """
+        }
+    }
 }
 
 // MARK: - Token discovery
@@ -468,9 +573,7 @@ struct PanelView: View {
                 .foregroundStyle(.secondary)
             Spacer()
             Button("Open GitHub") {
-                if let url = URL(string: "https://github.com/pulls") {
-                    NSWorkspace.shared.open(url)
-                }
+                BrowserTabs.open("https://github.com/pulls")
             }
             .buttonStyle(.plain)
             .font(.system(size: 11))
@@ -585,8 +688,7 @@ struct PRRow: View {
     }
 
     private func open() {
-        guard let url = URL(string: pullRequest.url) else { return }
-        NSWorkspace.shared.open(url)
+        BrowserTabs.open(pullRequest.url)
     }
 }
 
@@ -616,12 +718,19 @@ final class StatusBarController: NSObject, NSWindowDelegate {
 
     func start() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.image = NSImage(systemSymbolName: "arrow.triangle.pull",
-                                     accessibilityDescription: "Pull requests")
+        let icon = NSImage(systemSymbolName: "arrow.triangle.pull",
+                           accessibilityDescription: "Pull requests")
+        // Template mode lets the menu bar tint it for light, dark and tinted bars.
+        icon?.isTemplate = true
+        item.button?.image = icon
         item.button?.imagePosition = .imageLeading
         item.button?.target = self
         item.button?.action = #selector(togglePanel)
+        // Keeps its slot in the menu bar across launches.
+        item.autosaveName = "PRBarStatusItem"
         statusItem = item
+
+        registerAsLoginItem()
 
         store.$authored
             .receive(on: RunLoop.main)
@@ -629,6 +738,26 @@ final class StatusBarController: NSObject, NSWindowDelegate {
                 self?.statusItem?.button?.title = " \(pullRequests.count)"
             }
             .store(in: &cancellables)
+    }
+
+    // MARK: Login item
+
+    /// A menu bar app is only useful if it's actually there, so PRBar adds
+    /// itself to Login Items once. If you remove it in System Settings it stays
+    /// removed — the flag means we don't put it back behind your back.
+    private func registerAsLoginItem() {
+        let key = "DidRegisterLoginItem"
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: key) else { return }
+        defaults.set(true, forKey: key)
+
+        guard SMAppService.mainApp.status != .enabled else { return }
+        do {
+            try SMAppService.mainApp.register()
+        } catch {
+            // Not fatal: the app simply won't start itself at the next login.
+            NSLog("PRBar: couldn't add itself to Login Items — \(error.localizedDescription)")
+        }
     }
 
     // MARK: Panel lifecycle

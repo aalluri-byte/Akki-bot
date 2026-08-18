@@ -1,7 +1,8 @@
 # PRBar
 
 A macOS menu bar app that shows your open GitHub pull requests, grouped by repository.
-Click the icon, get a panel; click any row to open that PR in your browser.
+Click the icon, get a panel; click any row to open that PR in your browser — and if you
+already have a tab open on that PR, it switches you to that tab instead of opening another.
 
 The menu bar badge is the number of PRs you have open. The panel is resizable — drag any
 edge — and remembers the size you chose.
@@ -79,14 +80,29 @@ Every colour is defined separately for light and dark mode, so it stays legible 
 It polls every 5 minutes, and again when you open the panel if the data is more than a
 minute old.
 
-## Start it at login
+## Starting at login
 
-System Settings → General → Login Items → **+** → pick PRBar. Or:
+PRBar adds itself to Login Items the first time it runs, so the icon is always in the menu
+bar and clicking it is all you ever need to do. It also remembers its position in the menu
+bar between launches.
 
-```bash
-osascript -e 'tell application "System Events" to make login item at end \
-  with properties {path:"/Applications/PRBar.app", hidden:true}'
-```
+If you'd rather it didn't start automatically, remove it under System Settings → General →
+Login Items. It won't add itself back — that's a one-time thing on first launch, not
+something it re-checks.
+
+## Jumping to an existing tab
+
+Clicking a PR asks each browser you already have running whether it has a tab on that PR,
+and switches to it if so. A tab parked on the Files or Commits view of the same PR counts as
+a match; `/pull/12` correctly won't match `/pull/123`.
+
+Safari and the Chromium browsers (Chrome, Brave, Edge, Arc, Vivaldi, Opera, Chromium) are
+supported. Browsers that aren't running are never consulted, so nothing gets launched just
+to be searched.
+
+The first time you click a PR, macOS asks for permission to control your browser — that's
+what makes tab lookup possible. Decline it and PRBar falls back to opening a new tab, which
+is the old behaviour, so nothing breaks.
 
 ## Things you might want to change
 
@@ -105,6 +121,12 @@ Everything lives in `PRBar.swift`:
 
 The refresh button sits in the window's drag region, so a click works but a click-and-drag
 moves the panel instead of pressing the button.
+
+Firefox has no AppleScript API for tabs, so PRs always open in a new tab there. Nothing to
+be done about that from this end.
+
+The app is signed ad-hoc, and its signature changes every time you rebuild, so macOS may
+ask for browser permission again after a rebuild.
 
 GitHub's search index lags actual repository state by a few seconds, so a PR you just
 opened can take a moment to appear.
