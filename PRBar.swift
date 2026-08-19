@@ -52,6 +52,70 @@ private extension NSColor {
     }
 }
 
+// MARK: - Appearance
+
+enum AppearanceMode: String, CaseIterable {
+    case system, light, dark
+
+    /// Tapping the button walks through the three states.
+    var next: AppearanceMode {
+        switch self {
+        case .system: return .light
+        case .light: return .dark
+        case .dark: return .system
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max"
+        case .dark: return "moon"
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .system: return "Matching system"
+        case .light: return "Light"
+        case .dark: return "Dark"
+        }
+    }
+
+    /// nil hands the decision back to macOS.
+    var nsAppearance: NSAppearance? {
+        switch self {
+        case .system: return nil
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+}
+
+/// Setting it on the window is what makes the materials and the dynamic
+/// palette colours re-resolve, so the choice lives outside the SwiftUI view.
+@MainActor
+final class AppearanceSetting: ObservableObject {
+    private static let key = "AppearanceMode"
+
+    @Published var mode: AppearanceMode {
+        didSet { UserDefaults.standard.set(mode.rawValue, forKey: Self.key) }
+    }
+
+    init() {
+        let stored = UserDefaults.standard.string(forKey: Self.key) ?? ""
+        mode = AppearanceMode(rawValue: stored) ?? .system
+    }
+}
+
 // MARK: - Shell helper
 
 @discardableResult
@@ -449,6 +513,7 @@ final class PRStore: ObservableObject {
 
 struct PanelView: View {
     @EnvironmentObject private var store: PRStore
+    @EnvironmentObject private var appearance: AppearanceSetting
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -461,6 +526,7 @@ struct PanelView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(.ultraThinMaterial)
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .preferredColorScheme(appearance.mode.colorScheme)
         .onAppear { store.refreshIfStale() }
     }
 
@@ -474,6 +540,14 @@ struct PanelView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
+            Button {
+                appearance.mode = appearance.mode.next
+            } label: {
+                Image(systemName: appearance.mode.symbol)
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .buttonStyle(.plain)
+            .help("Appearance: \(appearance.mode.label)")
             if store.isLoading {
                 ProgressView()
                     .controlSize(.small)
@@ -705,6 +779,7 @@ final class PanelWindow: NSPanel {
 @MainActor
 final class StatusBarController: NSObject, NSWindowDelegate {
     private let store = PRStore()
+    private let appearance = AppearanceSetting()
     private var statusItem: NSStatusItem?
     private var panel: PanelWindow?
     private var outsideClickMonitor: Any?
@@ -736,6 +811,13 @@ final class StatusBarController: NSObject, NSWindowDelegate {
             .receive(on: RunLoop.main)
             .sink { [weak self] pullRequests in
                 self?.statusItem?.button?.title = " \(pullRequests.count)"
+            }
+            .store(in: &cancellables)
+
+        appearance.$mode
+            .receive(on: RunLoop.main)
+            .sink { [weak self] mode in
+                self?.panel?.appearance = mode.nsAppearance
             }
             .store(in: &cancellables)
     }
@@ -814,7 +896,12 @@ final class StatusBarController: NSObject, NSWindowDelegate {
         panel.minSize = PanelSize.minimum
         panel.animationBehavior = .utilityWindow
         panel.delegate = self
-        panel.contentView = NSHostingView(rootView: PanelView().environmentObject(store))
+        panel.appearance = appearance.mode.nsAppearance
+        panel.contentView = NSHostingView(
+            rootView: PanelView()
+                .environmentObject(store)
+                .environmentObject(appearance)
+        )
         return panel
     }
 

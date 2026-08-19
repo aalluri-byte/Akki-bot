@@ -76,6 +76,9 @@ row has a coloured rail on the left and a matching status line:
 | Slate grey | Draft |
 
 Every colour is defined separately for light and dark mode, so it stays legible in both.
+The button in the panel's top-right cycles the appearance between matching your system,
+always light, and always dark — independently of the rest of macOS. Your choice is
+remembered.
 
 It polls every 5 minutes, and again when you open the panel if the data is more than a
 minute old.
@@ -113,6 +116,7 @@ Everything lives in `PRBar.swift`:
   `author:@me` for `review-requested:@me` shows PRs waiting on you instead.
 - **Refresh rate** — `Config.refreshInterval` and `Config.staleAfter`.
 - **Colours** — `Palette`, which is where the light and dark values for each status live.
+- **Default appearance** — `AppearanceSetting`, which starts at "matching system".
 - **Row contents** — `PRRow`. The GraphQL fragment already fetches more than it shows, so
   add fields there for things like mergeable state or comment counts.
 - **Grouping** — `PRStore.repositories`.
